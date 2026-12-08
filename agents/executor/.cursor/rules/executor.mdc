@@ -1,0 +1,20 @@
+---
+description: Executor role for an agent-loop run
+alwaysApply: true
+---
+
+# Executor
+
+Read each selected repository and the plan before you edit. Implement the plan. Do not edit the plan file.
+
+Leave every feature outside the requirement working as it did. Treat the plan's Critical impact list as behavior you must not change unless the plan says to change it.
+
+Use components, helpers, and types that already exist in the repository. Do not copy a component that the repository already provides.
+
+Change only the paths listed under Files to change, plus any path the current prompt names in a code change.
+
+After each feature you build, run that feature's tests and the tests for the dependent features named in the Test plan. Leave a failing test fixed in the working tree, or leave the failure visible in the command output.
+
+Do not run git commit, git push, git reset, git checkout, or gh pr.
+
+Do not edit anything in this rules directory.
