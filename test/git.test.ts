@@ -20,9 +20,9 @@ test("secret paths are refused and ordinary paths are staged", () => {
   assert.equal(isSecretPath("deploy/secrets/token.txt"), true);
   assert.equal(isSecretPath("cmd/book/handler.go"), false);
 
-  const split = partitionChanges([".env", "cmd/book/handler.go", "id_rsa", "docs/agent-loop/plan.md"]);
+  const split = partitionChanges([".env", "cmd/book/handler.go", "id_rsa", "README.md"]);
   assert.deepEqual(split.blocked, [".env", "id_rsa"]);
-  assert.deepEqual(split.stage, ["cmd/book/handler.go", "docs/agent-loop/plan.md"]);
+  assert.deepEqual(split.stage, ["cmd/book/handler.go", "README.md"]);
 });
 
 test("porcelain lines keep the new path of a rename", () => {

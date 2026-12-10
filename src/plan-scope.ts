@@ -14,28 +14,6 @@ export function sectionBody(markdown: string, title: string): string {
   return lines.slice(start + 1, end).join("\n").trim();
 }
 
-/** Problem, approach, files, and tests, for the plan confirmation prompt. */
-export function planExcerpt(plan: string): string {
-  const text = [
-    "## Problem",
-    "",
-    sectionBody(plan, "Problem") || "(empty)",
-    "",
-    "## Approach",
-    "",
-    sectionBody(plan, "Approach") || "(empty)",
-    "",
-    "## Files to change",
-    "",
-    sectionBody(plan, "Files to change") || "(empty)",
-    "",
-    "## Test plan",
-    "",
-    sectionBody(plan, "Test plan") || "(empty)",
-  ].join("\n");
-  return text.length <= 4_000 ? text : `${text.slice(0, 4_000)}\n…`;
-}
-
 /** Paths named in the plan's Files to change section. */
 export function plannedPaths(plan: string): string[] {
   const body = sectionBody(plan, "Files to change");

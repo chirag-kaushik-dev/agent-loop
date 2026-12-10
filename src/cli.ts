@@ -13,6 +13,7 @@ import { parseTask, resumeRun, startRun } from "./orchestrator.js";
 import { GhPr } from "./pr.js";
 import { Monitor } from "./monitor.js";
 import { acceptedPushAnswer } from "./confirm.js";
+import { openInEditor } from "./open-editor.js";
 
 const DEFAULT_MODEL = "composer-2.5";
 const DEFAULT_MAX_ROUNDS = "3";
@@ -144,6 +145,7 @@ function deps(
     pr: new GhPr(),
     lock: new GitDirLock(git),
     runsDir: path.join(packageRoot, "runs"),
+    plansDir: path.join(packageRoot, "plans"),
     log: (message: string) => monitor.loop(message),
     confirmPush: confirmPushOnTerminal,
     confirmPlanEnabled: options.confirmPlan,
@@ -152,13 +154,14 @@ function deps(
   };
 }
 
-async function confirmPlanOnTerminal(input: { planPath: string; excerpt: string }): Promise<boolean> {
+async function confirmPlanOnTerminal(input: { planPath: string; file: string }): Promise<boolean> {
   if (!stdin.isTTY) {
     throw new RunFailure("refusing to start the executor without a terminal confirmation of the plan");
   }
+  await openInEditor(input.file);
   const rl = createInterface({ input: stdin, output: stderr });
   try {
-    const answer = await rl.question(`\n${input.excerpt}\n\nApprove ${input.planPath} and start the executor? [y/N] `);
+    const answer = await rl.question(`\nOpened ${input.file}\nApprove ${input.planPath} and start the executor? [y/N] `);
     return acceptedPushAnswer(answer);
   } finally {
     rl.close();
@@ -187,7 +190,7 @@ function requireApiKey(): string {
 
 function finish(
   monitor: Monitor,
-  status: "approved" | "exhausted" | "unpushed" | "plan_declined",
+  status: "approved" | "exhausted" | "unpushed" | "plan_declined" | "issue_absent",
   prUrls: string[],
 ): void {
   if (status === "exhausted") {
@@ -197,6 +200,11 @@ function finish(
   }
   if (status === "plan_declined") {
     monitor.loop("plan declined; executor was not started");
+    process.exitCode = 2;
+    return;
+  }
+  if (status === "issue_absent") {
+    monitor.loop("issue is not in the pulled code; run stopped");
     process.exitCode = 2;
     return;
   }
@@ -221,7 +229,7 @@ function usage(): string {
     "Plan confirmation is on unless AGENT_LOOP_CONFIRM_PLAN is false or --no-confirm-plan is set.",
     "See .env.example for AGENT_LOOP_REPO, AGENT_LOOP_REPOS, AGENT_LOOP_TASK, AGENT_LOOP_BASE, AGENT_LOOP_MAX_ROUNDS,",
     "AGENT_LOOP_MODEL, AGENT_LOOP_PLANNER_MODEL, AGENT_LOOP_EXECUTOR_MODEL, AGENT_LOOP_REVIEWER_MODEL,",
-    "AGENT_LOOP_CONFIRM_PLAN, AGENT_LOOP_TEST_CMD, AGENT_LOOP_RUN, CURSOR_API_KEY, NO_COLOR, and FORCE_COLOR.",
+    "AGENT_LOOP_CONFIRM_PLAN, AGENT_LOOP_TEST_CMD, AGENT_LOOP_EDITOR, AGENT_LOOP_RUN, CURSOR_API_KEY, NO_COLOR, and FORCE_COLOR.",
     "",
     "Exit codes: 0 approved pull request, 1 startup failure, 2 run or review failure, or max rounds exhausted.",
   ].join("\n");

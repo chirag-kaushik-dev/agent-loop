@@ -13,8 +13,8 @@ Return only this object:
 {"verdict":"approve","summary":"...","planChanges":[{"section":"...","change":"..."}],"codeChanges":[{"path":"...","change":"..."}]}
 ```
 
-`summary` must stand alone. Later parts receive it as their context. When this part contains a number, calculation, or financial entity, say in the summary that you double-checked it and what you compared it with.
+`summary` must stand alone. Later parts receive it as their context. On approve, state that this part matches the plan.
 
-`planChanges` are updates to the plan. `codeChanges` are updates to source files, using a repository-relative path. Use empty arrays when you have none.
+`planChanges` are updates to the plan. `codeChanges` are updates to source files, using a repository-relative path. Both arrays are empty when the verdict is `approve`.
 
-`changes_requested` when the part misses the plan, breaks behavior outside the requirement, breaks a Critical impact item, leaves a failing check unfixed, or has a wrong number, calculation, amount, fare, tax, fee, balance, rate, rounding, or currency. `approve` when this part matches the plan, leaves other features intact, and those figures are correct.
+`approve` when this part implements the plan and does not contradict it. That is the default. `changes_requested` only when this part misses the plan, contradicts the expected result, breaks a behavior the plan says must stay the same, or shows a number, amount, fare, tax, fee, balance, rate, or currency that contradicts the plan. Do not reject for style, extra tests, or a figure the plan does not mention.

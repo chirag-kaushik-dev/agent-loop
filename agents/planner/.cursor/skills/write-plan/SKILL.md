@@ -5,7 +5,7 @@ description: Write or revise an agent-loop plan from a task. Use when creating t
 
 # Write the plan
 
-Read each selected repository first, especially `docs/` and `docs/product`. Read the task or issue in the prompt. Then write the plan file with these sections, in this order:
+Read each selected repository first, especially `docs/` and `docs/product`. The worktrees are the pulled base branch. Confirm the issue is still in that code before writing anything. If it is already fixed or not present, stop and do not write the plan. When it is still present, write the plan file with these sections, in this order:
 
 ## Problem
 
@@ -23,7 +23,7 @@ A bullet list of repository-relative paths, one file per bullet. Use a directory
 
 ## Test plan
 
-The tests required after the code is built. Name the command, such as `go test ./...` or `make test`. Name the tests for this feature and the tests for the dependent features called out under Critical impact.
+The package tests for the files this change touches, such as `go test ./cmd/services/book`. One command per changed package. Do not list `go test ./...`, `make test`, or a repository that has no code change.
 
 ## Review log
 

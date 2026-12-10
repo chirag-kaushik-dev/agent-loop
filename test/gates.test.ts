@@ -4,7 +4,7 @@ import { confirmPlanEnabled, parseTestCommand } from "../src/env.ts";
 import { applyOrchestratorGates } from "../src/gates.ts";
 import { pathsOutsidePlan, plannedPaths } from "../src/plan-scope.ts";
 import { redactSecretDiff, secretFindings } from "../src/secrets.ts";
-import { discoverTestCommand, outputTail } from "../src/test-command.ts";
+import { discoverTestCommand, outputTail, testCommandsForChanges } from "../src/test-command.ts";
 import { StartupError } from "../src/errors.ts";
 
 const APPROVE = {
@@ -31,7 +31,7 @@ test("a diff hunk that contains a token is replaced with a note", () => {
 test("files outside the plan are listed and the plan file is in scope", () => {
   const plan = "## Files to change\n\n- `main.go`\n- cmd/book/\n";
   assert.deepEqual(plannedPaths(plan), ["main.go", "cmd/book/"]);
-  const outside = pathsOutsidePlan(plan, ["main.go", "cmd/book/fare.go", "other.go", "docs/agent-loop/plan.md"], "docs/agent-loop/plan.md");
+  const outside = pathsOutsidePlan(plan, ["main.go", "cmd/book/fare.go", "other.go", "plans/plan.md"], "plans/plan.md");
   assert.deepEqual(outside, ["other.go"]);
 });
 
@@ -64,13 +64,25 @@ test("test command discovery prefers a Makefile target", async () => {
     "go.mod": "module example\n",
   });
   assert.deepEqual(await discoverTestCommand(git, "/repo"), ["make", "test"]);
-  assert.deepEqual(await discoverTestCommand(files({ "go.mod": "module example\n" }), "/repo"), ["go", "test", "./..."]);
+  assert.equal(await discoverTestCommand(files({ "go.mod": "module example\n" }), "/repo"), null);
   assert.deepEqual(
     await discoverTestCommand(files({ "package.json": '{"scripts":{"test":"tsx --test"}}' }), "/repo"),
     ["npm", "test"],
   );
   assert.equal(await discoverTestCommand(files({}), "/repo"), null);
   assert.equal(outputTail("abcdef", 3), "def");
+});
+
+test("go tests cover only the packages that changed", () => {
+  const plan = "plans/plan.md";
+  const changed = [plan, "cmd/services/book/fare.go", "cmd/services/book/fare_test.go", "cmd/services/search/query.go", "README.md"];
+  assert.deepEqual(testCommandsForChanges(changed, plan, { goModule: true }), [
+    ["go", "test", "./cmd/services/book"],
+    ["go", "test", "./cmd/services/search"],
+  ]);
+  assert.deepEqual(testCommandsForChanges([plan, "README.md"], plan, { goModule: true }), []);
+  assert.deepEqual(testCommandsForChanges(changed, plan, { goModule: true, override: ["make", "test"] }), [["make", "test"]]);
+  assert.deepEqual(testCommandsForChanges([plan], plan, { goModule: true, override: ["make", "test"] }), []);
 });
 
 function files(map: Record<string, string>) {

@@ -1,14 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { access, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { RunFailure, StartupError } from "./errors.js";
 import { applyOrchestratorGates, formatChecks, type ContentFinding } from "./gates.js";
 import { guardHeads, isSecretPath, partitionChanges, splitDiff } from "./git.js";
 import type { RunLock } from "./lock.js";
-import { pathsOutsidePlan, planExcerpt } from "./plan-scope.js";
+import { parseIssueCheck } from "./issue-check.js";
+import { pathsOutsidePlan, sectionBody } from "./plan-scope.js";
 import { buildPrBody } from "./pr.js";
 import {
   initialExecutePrompt,
   initialPlanPrompt,
+  issueCheckPrompt,
+  issueCheckRetryPrompt,
   reviewPrompt,
   reviewRetryPrompt,
   reviseExecutePrompt,
@@ -17,7 +21,7 @@ import {
 import { mergeReviews, parseReview, priorReviewNotes } from "./review.js";
 import { loadRunState, saveRunState } from "./run-state.js";
 import { secretFindings } from "./secrets.js";
-import { discoverTestCommand, outputTail } from "./test-command.js";
+import { changedGoFiles, discoverTestCommand, outputTail, testCommandsForChanges } from "./test-command.js";
 import type {
   AgentFactory,
   AgentHandle,
@@ -42,7 +46,9 @@ export interface OrchestratorDeps {
   confirmPush: (input: { repo: string; branch: string; files: string[] }) => Promise<boolean>;
   /** When true (the default), the executor waits for a terminal yes after the plan is written. */
   confirmPlanEnabled: boolean;
-  confirmPlan: (input: { planPath: string; excerpt: string }) => Promise<boolean>;
+  confirmPlan: (input: { planPath: string; file: string }) => Promise<boolean>;
+  /** Directory for plan files. This is agent-loop/plans, not a service checkout. */
+  plansDir: string;
   /** When set, every repository runs this instead of a discovered command. */
   testCommand?: string[];
 }
@@ -67,7 +73,26 @@ export function slugify(title: string): string {
 
 export function planRelPath(date: Date, title: string): string {
   const day = date.toISOString().slice(0, 10);
-  return path.posix.join("docs", "agent-loop", `${day}-${slugify(title)}.md`);
+  return path.posix.join("plans", `${day}-${slugify(title)}.md`);
+}
+
+/** Absolute path of a plan stored under agent-loop/plans. */
+export function planFile(plansDir: string, planPath: string): string {
+  return path.join(plansDir, path.basename(planPath));
+}
+
+/** `fix/` for a bug, `feat/` for a task. A missing type is a task. */
+export function branchName(title: string, body: string): string {
+  const prefix = taskKind(body) === "bug" ? "fix" : "feat";
+  return `${prefix}/${slugify(title)}`;
+}
+
+function taskKind(body: string): "bug" | "task" {
+  const token = sectionBody(body, "Type")
+    .split(/\r?\n/)
+    .map((line) => line.trim().toLowerCase().replace(/^`+|`+$/g, "").replace(/\.$/, ""))
+    .find((line) => line === "bug" || line === "task");
+  return token === "bug" ? "bug" : "task";
 }
 
 export function parseTask(markdown: string): { title: string; body: string } {
@@ -94,7 +119,7 @@ export async function startRun(input: StartRunInput, deps: OrchestratorDeps): Pr
   await deps.pr.assertAuth();
     const requested = input.base?.trim() || (await deps.git.defaultBranch(origins[0] ?? ""));
     const base = requested.replace(/^origin\//, "");
-  const branch = `agent/${slugify(input.taskTitle)}`;
+  const branch = branchName(input.taskTitle, input.taskBody);
   const runId = randomUUID();
   const locked: string[] = [];
   const created: Array<{ origin: string; worktree: string }> = [];
@@ -170,6 +195,10 @@ export async function resumeRun(runId: string, deps: OrchestratorDeps): Promise<
       review: state.lastReview,
     };
   }
+  if (state.status === "issue_absent") {
+    deps.log?.("issue was not in the pulled code; run already stopped");
+    return issueAbsent(state);
+  }
 
   await deps.pr.assertAuth();
   const isolated = (state.origins?.length ?? 0) > 0;
@@ -215,6 +244,8 @@ async function execute(
 ): Promise<RunResult> {
   const log = deps.log ?? (() => {});
   const opened: AgentHandle[] = [];
+  const planAbs = planFile(deps.plansDir, state.planPath);
+  await mkdir(deps.plansDir, { recursive: true });
   await saveRunState(deps.runsDir, state);
   try {
     const planner = await openAgent(deps, state, "planner", resume);
@@ -247,23 +278,37 @@ async function execute(
       const updateCode = round === 1 || (previous?.codeChanges.length ?? 0) > 0;
       log(`round ${round} start`);
 
+      if (round === 1 && !state.issueChecked) {
+        log("planner checking whether the issue is still in the pulled code");
+        const finding = await requestIssueCheck(deps.git, state.repos, planner, state.taskTitle, state.taskBody, log);
+        state.issueChecked = true;
+        await saveRunState(deps.runsDir, state);
+        log(finding.exists ? `issue still present: ${finding.summary}` : `issue not present: ${finding.summary}`);
+        if (!finding.exists) {
+          await discardRunBranches(state, deps);
+          state.status = "issue_absent";
+          await saveRunState(deps.runsDir, state);
+          return issueAbsent(state);
+        }
+      }
+
       if (updatePlan && state.stagedRound !== round) {
         const prompt =
           round === 1
-            ? initialPlanPrompt(state.planPath, state.taskTitle, state.taskBody, state.repos)
-            : revisePlanPrompt(state.planPath, previous?.planChanges ?? [], round, state.repos);
+            ? initialPlanPrompt(planAbs, state.taskTitle, state.taskBody, state.repos)
+            : revisePlanPrompt(planAbs, previous?.planChanges ?? [], round, state.repos);
         log(`planner ${round === 1 ? "writing" : "updating"} ${state.planPath}`);
         await runAgent(deps.git, state.repos, planner, prompt, "planner", log);
-        if (!(await planExists(deps.git, state.repos, state.planPath))) {
-          throw new RunFailure(`planner did not write ${state.planPath}`);
+        if (!(await planExists(planAbs))) {
+          throw new RunFailure(`planner did not write ${planAbs}`);
         }
         state.stagedRound = round;
         await saveRunState(deps.runsDir, state);
       }
 
       if (updatePlan && deps.confirmPlanEnabled && state.planConfirmedRound !== round) {
-        const excerpt = planExcerpt(await readPlan(deps.git, state.repos, state.planPath));
-        const accepted = await deps.confirmPlan({ planPath: state.planPath, excerpt });
+        const file = planAbs;
+        const accepted = await deps.confirmPlan({ planPath: state.planPath, file });
         if (!accepted) {
           log("plan declined; executor was not started");
           await saveRunState(deps.runsDir, state);
@@ -281,13 +326,13 @@ async function execute(
         }
         const prompt =
           round === 1
-            ? initialExecutePrompt(state.planPath, state.repos)
-            : reviseExecutePrompt(state.planPath, previous?.codeChanges ?? [], round, state.repos);
+            ? initialExecutePrompt(planAbs, state.repos)
+            : reviseExecutePrompt(planAbs, previous?.codeChanges ?? [], round, state.repos);
         log(`executor ${round === 1 ? "implementing" : "updating"} ${state.planPath}`);
         await runAgent(deps.git, state.repos, executor, prompt, "executor", log);
       }
 
-      const plan = await readPlan(deps.git, state.repos, state.planPath);
+      const plan = await readPlan(planAbs);
       const gate = await collectGate(state, deps, plan);
       state.testEvidence = gate.tests;
       const diff = await collectRepoDiffs(deps.git, state);
@@ -309,7 +354,7 @@ async function execute(
           deps.git,
           state.repos,
           reviewer,
-          state.planPath,
+          planAbs,
           plan,
           piece.text,
           checks,
@@ -386,6 +431,24 @@ async function runAgent(
   if (reset.length > 0) log(`reverted ${role} commit in ${reset.join(", ")}; working tree kept`);
 }
 
+async function requestIssueCheck(
+  git: GitClient,
+  repos: string[],
+  planner: AgentHandle,
+  title: string,
+  body: string,
+  log: (message: string) => void,
+): Promise<{ exists: boolean; summary: string }> {
+  const first = await guardedSend(git, repos, planner, issueCheckPrompt(title, body, repos), log, "planner");
+  const parsed = parseIssueCheck(first);
+  if (parsed.ok) return parsed.check;
+  log("planner retry; issue check was not JSON");
+  const second = await guardedSend(git, repos, planner, issueCheckRetryPrompt(parsed.error), log, "planner");
+  const retried = parseIssueCheck(second);
+  if (!retried.ok) throw new RunFailure(`planner returned invalid issue-check JSON twice: ${retried.error}`);
+  return retried.check;
+}
+
 async function requestReview(
   git: GitClient,
   repos: string[],
@@ -417,28 +480,32 @@ async function guardedSend(
   agent: AgentHandle,
   prompt: string,
   log: (message: string) => void,
+  role: "planner" | "reviewer" = "reviewer",
 ): Promise<string> {
   let result = "";
   const reset = await guardHeads(git, repos, async () => {
     const outcome = await agent.send(prompt);
     result = outcome.result;
   });
-  if (reset.length > 0) log(`reverted reviewer commit in ${reset.join(", ")}; working tree kept`);
+  if (reset.length > 0) log(`reverted ${role} commit in ${reset.join(", ")}; working tree kept`);
   return result;
 }
 
-async function planExists(git: GitClient, repos: string[], planPath: string): Promise<boolean> {
-  for (const repo of repos) {
-    if (await git.fileExists(repo, planPath)) return true;
+async function planExists(file: string): Promise<boolean> {
+  try {
+    await access(file);
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
-async function readPlan(git: GitClient, repos: string[], planPath: string): Promise<string> {
-  for (const repo of repos) {
-    if (await git.fileExists(repo, planPath)) return git.readFile(repo, planPath);
+async function readPlan(file: string): Promise<string> {
+  try {
+    return await readFile(file, "utf8");
+  } catch {
+    throw new RunFailure(`planner did not write ${file}`);
   }
-  throw new RunFailure(`planner did not write ${planPath}`);
 }
 
 async function collectRepoDiffs(git: GitClient, state: RunState): Promise<{ parts: ReturnType<typeof splitDiff> }> {
@@ -450,9 +517,13 @@ async function collectRepoDiffs(git: GitClient, state: RunState): Promise<{ part
   return { parts: splitDiff(pieces.join("\n\n")) };
 }
 
+function described(body: string): string {
+  return sectionBody(body, "Description") || body.trim() || "(none)";
+}
+
 async function publish(state: RunState, deps: OrchestratorDeps): Promise<"approved" | "unpushed"> {
   let declined = false;
-  const plan = await readPlan(deps.git, state.repos, state.planPath);
+  const plan = await readPlan(planFile(deps.plansDir, state.planPath));
   const failedTests = (state.testEvidence ?? []).filter((item) => item.exitCode !== 0);
   if (failedTests.length > 0) {
     throw new RunFailure(
@@ -460,10 +531,10 @@ async function publish(state: RunState, deps: OrchestratorDeps): Promise<"approv
     );
   }
   const body = buildPrBody({
-    taskTitle: state.taskTitle,
-    taskBody: state.taskBody,
-    planPath: state.planPath,
-    plan,
+    title: state.taskTitle,
+    description: described(state.taskBody),
+    expected: sectionBody(state.taskBody, "Expected behavior") || "(not stated)",
+    reviewVerdict: state.lastReview?.verdict ?? "approve",
     reviewSummary: state.lastReview?.summary ?? "",
     tests: state.testEvidence,
   });
@@ -575,6 +646,27 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function issueAbsent(state: RunState): RunResult {
+  return {
+    status: "issue_absent",
+    runId: state.runId,
+    branch: state.branch,
+    planPath: state.planPath,
+    review: state.lastReview,
+  };
+}
+
+async function discardRunBranches(state: RunState, deps: OrchestratorDeps): Promise<void> {
+  const origins = state.origins ?? [];
+  for (let index = 0; index < origins.length; index += 1) {
+    const origin = origins[index];
+    const worktree = state.repos[index];
+    if (!origin || !worktree) continue;
+    if (await deps.git.isWorktree(worktree)) await deps.git.removeWorktree(origin, worktree).catch(() => undefined);
+    await deps.git.deleteBranch(origin, state.branch).catch(() => undefined);
+  }
+}
+
 function planDeclined(state: RunState): RunResult {
   return {
     status: "plan_declined",
@@ -586,7 +678,7 @@ function planDeclined(state: RunState): RunResult {
 }
 
 async function enforceGates(state: RunState, deps: OrchestratorDeps): Promise<Review> {
-  const plan = await readPlan(deps.git, state.repos, state.planPath);
+  const plan = await readPlan(planFile(deps.plansDir, state.planPath));
   const gate = await collectGate(state, deps, plan);
   state.testEvidence = gate.tests;
   const current = state.lastReview ?? {
@@ -634,26 +726,34 @@ async function collectTests(state: RunState, deps: OrchestratorDeps): Promise<Te
   const evidence: TestEvidence[] = [];
   for (const repo of state.repos) {
     const label = originOf(state, repo);
-    const command = deps.testCommand ?? (await discoverTestCommand(deps.git, repo));
-    if (!command) {
-      evidence.push({
-        repo: label,
-        command: "(none)",
-        exitCode: 0,
-        output: "no test command discovered",
-      });
+    const changed = await deps.git.changedPaths(repo, comparisonBase(state, repo));
+    const goModule = await deps.git.fileExists(repo, "go.mod");
+    let commands = testCommandsForChanges(changed, state.planPath, {
+      goModule,
+      override: deps.testCommand,
+    });
+    if (commands.length === 0 && changedGoFiles(changed, state.planPath).length > 0 && !goModule && !deps.testCommand) {
+      const discovered = await discoverTestCommand(deps.git, repo);
+      if (discovered) commands = [discovered];
+    }
+    if (commands.length === 0) {
+      if (changedGoFiles(changed, state.planPath).length === 0) {
+        deps.log?.(`tests ${label}: skipped, no code changes`);
+      }
       continue;
     }
-    const rendered = command.join(" ");
-    deps.log?.(`tests ${label}: ${rendered}`);
-    const result = await deps.git.exec(repo, command);
-    evidence.push({
-      repo: label,
-      command: rendered,
-      exitCode: result.exitCode,
-      output: outputTail(result.output),
-    });
-    deps.log?.(`tests ${label} exited ${result.exitCode}`);
+    for (const command of commands) {
+      const rendered = command.join(" ");
+      deps.log?.(`tests ${label}: ${rendered}`);
+      const result = await deps.git.exec(repo, command);
+      evidence.push({
+        repo: label,
+        command: rendered,
+        exitCode: result.exitCode,
+        output: outputTail(result.output),
+      });
+      deps.log?.(`tests ${label} exited ${result.exitCode}`);
+    }
   }
   return evidence;
 }

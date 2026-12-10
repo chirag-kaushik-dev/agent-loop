@@ -7,7 +7,9 @@ import type { AgentCreateOptions, AgentFactory, AgentHandle, AgentRole, RunOutco
 
 const PLANNER_TOOLS = ["read", "grep", "glob", "ls", "edit"] as const;
 const REVIEWER_TOOLS = ["read", "grep", "glob", "ls"] as const;
-const ROLE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../agents");
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ROLE_ROOT = path.join(PACKAGE_ROOT, "agents");
+const PLANS_DIR = path.join(PACKAGE_ROOT, "plans");
 
 export function createSdkAgentFactory(apiKey: string, monitor: Monitor): AgentFactory {
   return {
@@ -66,10 +68,11 @@ export function workspaceDirs(
   repos: string[],
   role: AgentRole,
   roleRoot = ROLE_ROOT,
+  plansDir = PLANS_DIR,
 ): { cwd: string; dirs?: string[] } {
   const [cwd, ...rest] = repos;
   if (!cwd) throw new StartupError("no repository selected");
-  const dirs = [...rest, path.join(roleRoot, role)];
+  const dirs = [...rest, path.join(roleRoot, role), plansDir];
   return { cwd, dirs };
 }
 

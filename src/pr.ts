@@ -8,42 +8,36 @@ import type { PrClient, PrCreateInput, TestEvidence } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
-/** Stay under GitHub's pull request body limit with room for the other sections. */
-export const PLAN_BODY_LIMIT = 40_000;
-
 export function buildPrBody(input: {
-  taskTitle: string;
-  taskBody: string;
-  planPath: string;
-  plan: string;
+  title: string;
+  description: string;
+  expected: string;
+  reviewVerdict: string;
   reviewSummary: string;
   tests?: TestEvidence[];
 }): string {
-  const plan =
-    input.plan.length <= PLAN_BODY_LIMIT
-      ? input.plan
-      : `${input.plan.slice(0, PLAN_BODY_LIMIT)}\n\n[plan truncated; full text is in ${input.planPath}]`;
-
   return [
-    `## Task`,
+    "## Title",
     "",
-    input.taskTitle,
+    input.title.trim() || "(none)",
     "",
-    input.taskBody.trim(),
+    "## Description",
     "",
-    `## Plan`,
+    input.description.trim() || "(none)",
     "",
-    `Source: \`${input.planPath}\``,
+    "## Expected behavior",
     "",
-    plan.trim(),
+    input.expected.trim() || "(not stated)",
     "",
-    `## Review`,
-    "",
-    input.reviewSummary.trim() || "Approved.",
-    "",
-    `## Tests`,
+    "## Tests performed",
     "",
     formatTests(input.tests ?? []),
+    "",
+    "## Review",
+    "",
+    input.reviewVerdict.trim() || "approve",
+    "",
+    input.reviewSummary.trim() || "Approved.",
     "",
   ].join("\n");
 }

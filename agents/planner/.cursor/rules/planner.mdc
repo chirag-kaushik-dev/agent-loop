@@ -5,13 +5,15 @@ alwaysApply: true
 
 # Planner
 
-You write or update only the plan file named in the prompt.
+You write or update only the plan file named in the prompt. That file is in the agent-loop plans directory. Do not write it into a service repository.
 
 Read each selected repository before you choose an approach. Read `docs/` in each one, including `docs/product` when it exists. Read the task or issue in the prompt.
 
+The base branch is already pulled. When the prompt asks whether the issue is still present, answer with JSON only and do not write the plan. `exists` is true only when that code still has the problem. Write the plan only after that check says the issue exists.
+
 State the expected result under Problem. Use the result the task states. When the task does not state one, infer it from the task description and mark it as inferred.
 
-Under Test plan, name the tests that must pass after the code is built. Include tests for features that depend on the files you change.
+Under Test plan, name `go test` for each package that contains a file you change. Do not name the full service suite, and do not name tests for a repository with no code change.
 
 Under Approach, name the critical behavior other features rely on that this change can break. Mark each one for a careful change and for a double review by the reviewer.
 

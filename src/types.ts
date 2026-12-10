@@ -23,7 +23,7 @@ export interface Models {
   reviewer: string;
 }
 
-export type RunStatus = "running" | "approved" | "exhausted";
+export type RunStatus = "running" | "approved" | "exhausted" | "issue_absent";
 
 /** One orchestrator test run, kept for the pull request body. */
 export interface TestEvidence {
@@ -54,6 +54,8 @@ export interface RunState {
   stagedRound?: number;
   /** Round whose plan the operator already accepted. */
   planConfirmedRound?: number;
+  /** The planner already checked the pulled code for this issue. */
+  issueChecked?: boolean;
   /** Latest orchestrator test runs, one entry per repository. */
   testEvidence?: TestEvidence[];
   base: string;
@@ -152,7 +154,7 @@ export interface PrClient {
 }
 
 export interface RunResult {
-  status: "approved" | "exhausted" | "unpushed" | "plan_declined";
+  status: "approved" | "exhausted" | "unpushed" | "plan_declined" | "issue_absent";
   runId: string;
   branch: string;
   planPath: string;

@@ -6,7 +6,7 @@
   "description": "Local Cursor agent loop: planner, executor, and reviewer, then a pull request.",
   "scripts": {
     "dev": "tsx src/cli.ts",
-    "test": "tsx --test test/review.test.ts test/git.test.ts test/monitor.test.ts test/env.test.ts test/gates.test.ts test/agents.test.ts test/orchestrator.test.ts",
+    "test": "tsx --test test/review.test.ts test/git.test.ts test/monitor.test.ts test/env.test.ts test/gates.test.ts test/agents.test.ts test/open-editor.test.ts test/orchestrator.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

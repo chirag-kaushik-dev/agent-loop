@@ -3,11 +3,39 @@ import type { CodeChange, PlanChange } from "./types.js";
 const GIT_BAN =
   "Do not run git commit, git push, git reset, git checkout, or gh pr. Leave every change in the working tree. The orchestrator commits and opens the pull request.";
 
+export function issueCheckPrompt(title: string, body: string, repos: string[]): string {
+  return [
+    scopeLine("planner", repos),
+    "The base branch has already been pulled. These worktrees are that code.",
+    "Read the repositories and decide whether the issue in the task is still present.",
+    "Do not write a plan. Do not edit any file. Do not run shell commands.",
+    GIT_BAN,
+    "Reply with one JSON object and no markdown fence.",
+    '{"exists":true,"summary":"where you looked and what you found"}',
+    "exists is true only when the current code still has the problem the task describes.",
+    "exists is false when the current code already matches the expected behavior, or the problem is not in this code.",
+    "",
+    `Task title: ${title}`,
+    "",
+    "Task:",
+    body,
+  ].join("\n");
+}
+
+export function issueCheckRetryPrompt(reason: string): string {
+  return [
+    "Your previous reply was not valid issue-check JSON.",
+    `Problem: ${reason}`,
+    "Reply with only the JSON object. Do not write a plan. Do not edit files.",
+    '{"exists":true,"summary":"..."}',
+  ].join("\n");
+}
+
 export function initialPlanPrompt(planPath: string, title: string, body: string, repos: string[]): string {
   return [
     scopeLine("planner", repos),
     "Read each selected repository before you write, especially docs/.",
-    planInstruction(planPath, repos),
+    planInstruction(planPath),
     "Do not edit any other file. Do not run shell commands.",
     GIT_BAN,
     "",
@@ -20,7 +48,7 @@ export function initialPlanPrompt(planPath: string, title: string, body: string,
     "",
     "Under Problem, restate the task and the expected result. If the task states the result, use it. If it does not, infer it and mark it as inferred.",
     "Under Approach, name the docs you read. List critical behavior other features rely on that this change can break, and mark each item for a careful change and a double review.",
-    "Under Test plan, name the tests that must pass after the code is built, including tests for the dependent features.",
+    "Under Test plan, name go test for the packages that contain the files you change. Do not name the full service suite.",
     'Start Review log with "No review yet."',
     "",
     `Task title: ${title}`,
@@ -34,7 +62,7 @@ export function revisePlanPrompt(planPath: string, changes: PlanChange[], round:
   const lines = changes.map((change) => `- [${change.section}] ${change.change}`);
   return [
     scopeLine("planner", repos),
-    planInstruction(planPath, repos),
+    planInstruction(planPath),
     "Do not edit source code. Do not run shell commands.",
     GIT_BAN,
     "",
@@ -49,9 +77,9 @@ export function initialExecutePrompt(planPath: string, repos: string[]): string 
   return [
     scopeLine("executor", repos),
     `Read the repositories and the plan at ${planPath}, then implement the plan.`,
-    "The plan file may be in any selected repository.",
+    "The plan is not in a service repository. Do not copy it into one.",
     "Preserve behavior the plan does not change. Reuse existing components instead of copying them.",
-    "After the feature is built, run its tests and the tests for the dependent features named in the plan.",
+    "Run go test only for the packages you changed. Do not run the full service suite, and do not run tests in a repository you did not change.",
     "Do not edit the plan file.",
     GIT_BAN,
   ].join("\n");
@@ -86,9 +114,10 @@ export function reviewPrompt(
     "You are a read-only reviewer. Do not edit files and do not run shell commands.",
     "Reply with one JSON object and no markdown fence.",
     'verdict is "approve" or "changes_requested".',
-    "Request changes when this diff breaks behavior outside the requirement in the plan.",
-    "Double-review every number, calculation, and financial entity in this part, including amounts, fares, taxes, fees, balances, rates, rounding, and currency. A wrong figure is changes_requested.",
-    "Approve only when this diff implements the plan, leaves other features intact, the figures in this part are correct, and the orchestrator checks passed.",
+    "When this diff implements the plan and does not contradict it, verdict is approve, with empty planChanges and codeChanges. The orchestrator then opens the pull request.",
+    "Do not request another round for style, naming, extra tests, missing comments, an unchanged repository, a passed check, or work that is not in this diff.",
+    "Request changes only when this diff misses the plan, contradicts the expected result, or breaks a behavior the plan says must stay the same.",
+    "A number, calculation, or financial entity is a reason to request changes only when a figure in this diff contradicts the plan. A figure the plan does not mention is not a reason to reject.",
     ...(partLine ? [partLine] : []),
     "planChanges are updates the planner should make. codeChanges are updates the executor should make.",
     "Use empty arrays when you have no changes of that kind.",
@@ -118,9 +147,11 @@ function scopeLine(role: "planner" | "executor", repos: string[]): string {
   return [`You are the ${role} for these repositories:`, ...repos.map((repo) => `- ${repo}`)].join("\n");
 }
 
-function planInstruction(planPath: string, repos: string[]): string {
-  if (repos.length <= 1) return `Create or replace only this file: ${planPath}`;
-  return `Create or replace ${planPath} inside each repository you change. Do not edit paths outside the selected repositories.`;
+function planInstruction(planPath: string): string {
+  return [
+    `Create or replace only this file: ${planPath}`,
+    "This file belongs in the agent-loop plans directory. Do not write it into a selected repository, and do not create docs/agent-loop.",
+  ].join("\n");
 }
 
 export function reviewRetryPrompt(reason: string): string {
